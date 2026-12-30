@@ -14,59 +14,73 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  GO_VERSION: "1.27.x"
+
+# Three independent jobs, so that a lint finding does not hide a failing test.
 jobs:
-  verify:
+  static:
+    name: Static checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version: "${{ env.GO_VERSION }}" }
+      - name: Modules are tidy
+        run: go mod tidy -diff
+      - name: Known vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+      - name: Lint
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
+        with: { version: v2.16.0 }
+
+  test:
+    name: Tests
     runs-on: ubuntu-latest
     timeout-minutes: 10
     services:
-      postgres:
+      postgres: &postgres
         image: postgres:18-alpine
-        env:
-          POSTGRES_PASSWORD: postgres
+        env: { POSTGRES_PASSWORD: postgres }
         ports: ["5432:5432"]
         options: >-
           --health-cmd "pg_isready -U postgres"
           --health-interval 2s --health-timeout 2s --health-retries 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+        with: { persist-credentials: false }
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: "1.27.x"
-      - name: Modules are tidy
-        run: go mod tidy -diff
-      - name: Lint
-        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
-        with:
-          version: v2.16.0
-      - name: Test with the race detector and a real PostgreSQL
+        with: { go-version: "${{ env.GO_VERSION }}" }
+      - name: Race detector, random order, real PostgreSQL
         env:
           HOOKRELAY_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
-        run: go test -race -shuffle=on -count=1 ./...
-      - name: Known vulnerabilities
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
-      - name: Load test, with and without a failing receiver, then a graceful stop
+        run: |
+          go test -race -shuffle=on -count=1 -v -coverpkg=./internal/...,./webhook -coverprofile=cover.out ./... > test.log 2>&1 && result=0 || result=$?
+          grep -E '^(ok|FAIL|panic:)|--- FAIL|DATA RACE|_test\.go:[0-9]+:' test.log || true
+          if [ "$result" != 0 ]; then tail -200 test.log; exit "$result"; fi
+          go tool cover -func=cover.out | tail -1
+      - name: Fuzz
+        run: |
+          go test -run='^$' -fuzz=FuzzVerify -fuzztime=10s ./webhook
+          go test -run='^$' -fuzz=FuzzRetry -fuzztime=10s ./internal/domain
+
+  run:
+    name: Load test and container
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres: *postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version: "${{ env.GO_VERSION }}" }
+      - name: Load test, then a graceful stop
+        run: ./scripts/loadtest.sh | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash # enables pipefail
         env:
           HOOKRELAY_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
-          HOOKRELAY_API_KEYS: only-used-inside-this-job
-          HOOKRELAY_ALLOW_INSECURE_TARGETS: "true" # the receiver runs on localhost
-          HOOKRELAY_RETRY_BASE_DELAY: 200ms
-          HOOKRELAY_BREAKER_COOLDOWN: 1s
-          HOOKRELAY_LOG_LEVEL: error
-          HOOKDEMO_API_KEY: only-used-inside-this-job
-        run: |
-          export HOOKRELAY_ENCRYPTION_KEY="$(openssl rand -base64 32)"
-          go build -o bin/ ./cmd/...
-          bin/hookrelay & relay=$!
-          timeout 20 sh -c 'until bin/hookrelay healthcheck 2>/dev/null; do sleep 0.2; done'
-          report() { echo "### $1"; echo '```'; cat; echo '```'; }
-          bin/hookdemo load | tee >(report "Healthy receiver" >> "$GITHUB_STEP_SUMMARY")
-          bin/hookdemo load -events 2000 -fail-rate 0.1 | tee >(report "Receiver fails 10% of requests" >> "$GITHUB_STEP_SUMMARY")
-          kill -TERM "$relay"
-          wait "$relay" # fails the step unless the relay exits cleanly
-      - name: Container starts and becomes healthy
-        run: |
-          docker compose up --build --wait --wait-timeout 90
-          docker compose down --volumes
+      - name: The commands from the README work
+        run: ./scripts/quickstart.sh

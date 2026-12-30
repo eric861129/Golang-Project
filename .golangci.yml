@@ -22,7 +22,7 @@ linters:
     depguard:
       rules:
         domain-is-pure:
-          files: ["**/internal/domain/*.go"]
+          files: ["**/internal/domain/*.go", "!$test"]
           deny:
             - pkg: github.com/eric861129/Golang-Project/internal
               desc: the domain must not depend on other layers

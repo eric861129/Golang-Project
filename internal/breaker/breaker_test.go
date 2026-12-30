@@ -15,9 +15,10 @@ const (
 	cooldown  = time.Minute
 )
 
-func fail(b *breaker.Breaker[string], key string, times int) {
+// fail records failures for the key "a".
+func fail(b *breaker.Breaker[string], times int) {
 	for range times {
-		b.Failure(key)
+		b.Failure("a")
 	}
 }
 
@@ -25,7 +26,7 @@ func TestOpensAtThresholdAndOnlyForThatKey(t *testing.T) {
 	t.Parallel()
 	b := breaker.New[string](threshold, cooldown)
 
-	fail(b, "a", threshold-1)
+	fail(b, threshold-1)
 	if _, ok := b.Allow("a"); !ok {
 		t.Fatal("opened below the threshold")
 	}
@@ -44,9 +45,9 @@ func TestOpensAtThresholdAndOnlyForThatKey(t *testing.T) {
 func TestSuccessResetsTheCount(t *testing.T) {
 	t.Parallel()
 	b := breaker.New[string](threshold, cooldown)
-	fail(b, "a", threshold-1)
+	fail(b, threshold-1)
 	b.Success("a")
-	fail(b, "a", threshold-1)
+	fail(b, threshold-1)
 	if _, ok := b.Allow("a"); !ok {
 		t.Error("failures separated by a success were added up")
 	}
@@ -56,7 +57,7 @@ func TestLetsOneProbeThroughPerCooldown(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		b := breaker.New[string](threshold, cooldown)
-		fail(b, "a", threshold)
+		fail(b, threshold)
 		time.Sleep(cooldown)
 
 		var allowed atomic.Int32

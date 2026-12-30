@@ -359,6 +359,8 @@ func TestWakeSkipsThePollInterval(t *testing.T) {
 			t.Errorf("status = %s right after Wake", it.status)
 		}
 		cancel()
-		<-finished
+		if err := <-finished; err != nil {
+			t.Errorf("Run = %v", err)
+		}
 	})
 }

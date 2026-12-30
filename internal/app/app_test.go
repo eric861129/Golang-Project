@@ -183,7 +183,8 @@ func TestFailedDeliveryIsRetriedAndSigned(t *testing.T) {
 	p := c.publish("", map[string]any{"invoice": 42})
 
 	d := c.waitFor(p.ID, "succeeded")
-	if d.Attempts != 3 || len(d.History) != 3 || d.History[0].StatusCode != 500 || d.History[2].StatusCode != 200 {
+	if d.Attempts != 3 || len(d.History) != 3 ||
+		d.History[0].StatusCode != http.StatusInternalServerError || d.History[2].StatusCode != http.StatusOK {
 		t.Errorf("delivery = %+v", d)
 	}
 	secret, err := webhook.ParseSecret(e.Secret)

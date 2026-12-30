@@ -40,7 +40,7 @@ func New(key []byte) (*Box, error) {
 // value is needed to open the result, so a ciphertext copied onto another
 // row does not decrypt there.
 func (b *Box) Seal(plaintext, owner []byte) []byte {
-	return b.aead.Seal(nil, nil, plaintext, owner)
+	return b.aead.Seal(nil, nil, plaintext, owner) //nolint:gosec // this AEAD generates the nonce itself and requires nil here
 }
 
 // Open decrypts a value produced by Seal with the same owner.

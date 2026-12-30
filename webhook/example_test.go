@@ -1,6 +1,7 @@
 package webhook_test
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -31,7 +32,7 @@ func ExampleVerify() {
 	})
 
 	const payload = `{"invoice":42}`
-	req := httptest.NewRequest(http.MethodPost, "/hooks", strings.NewReader(payload))
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/hooks", strings.NewReader(payload))
 	webhook.Sign(req.Header, secret, "evt_1", time.Now(), []byte(payload))
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
