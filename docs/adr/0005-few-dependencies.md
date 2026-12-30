@@ -12,4 +12,4 @@
 
 There is no web framework, ORM, DI container, mocking library or assertion library.
 
-**Consequences.** SQL is written by hand, which this project wants: the claim query is its most important line of code. Migrations are forward-only SQL files applied by about 40 lines of Go. A schema that needs rollbacks or branching migrations should switch to a dedicated tool.
+**Consequences.** SQL is written by hand, which this project wants: the claim query is its most important line of code. Migrations are forward-only SQL files applied by about 30 lines of Go. A schema that needs rollbacks or branching migrations should switch to a dedicated tool.

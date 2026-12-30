@@ -11,7 +11,7 @@
 | `CancellationToken` | `context.Context`，固定是第一個參數 | 所有 I/O 函式 |
 | `IHostApplicationLifetime` | `signal.NotifyContext`，收到 SIGTERM 就取消 context | `cmd/hookrelay/main.go` |
 | `SemaphoreSlim` | 有緩衝的 channel，容量就是同時執行上限 | `Dispatcher.Run` 的 `slots` |
-| Polly 的 retry 與 circuit breaker | 重試是純函式，斷路器約 80 行 | `internal/domain/retry.go`、`internal/breaker` |
+| Polly 的 retry 與 circuit breaker | 重試是純函式，斷路器不到 90 行 | `internal/domain/retry.go`、`internal/breaker` |
 | Minimal API、Controller | 標準函式庫的 `http.ServeMux` 樣式路由 | `internal/httpapi/httpapi.go` |
 | Middleware pipeline | 接收 `http.Handler`、回傳 `http.Handler` 的函式 | 同上 |
 | `ProblemDetails` 與例外處理 middleware | 錯誤是回傳值，集中在一處轉成狀態碼 | `internal/httpapi/errors.go` |
