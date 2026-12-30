@@ -1,0 +1,266 @@
+openapi: 3.1.0
+info:
+  title: Hookrelay API
+  version: "1"
+  description: |
+    Accepts events and delivers them to subscribed endpoints at least once.
+    Every error is an RFC 9457 problem document.
+servers:
+  - url: http://localhost:8080
+security:
+  - apiKey: []
+
+paths:
+  /v1/endpoints:
+    post:
+      summary: Register an endpoint
+      description: The response is the only one that contains the signing secret.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NewEndpoint" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Endpoint"
+                  - type: object
+                    required: [secret]
+                    properties:
+                      secret: { type: string, examples: [whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw] }
+        "422": { $ref: "#/components/responses/Problem" }
+    get:
+      summary: List all endpoints
+      responses:
+        "200":
+          description: Endpoints, oldest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/Endpoint" } }
+
+  /v1/endpoints/{id}:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    get:
+      summary: Get an endpoint
+      responses:
+        "200": { $ref: "#/components/responses/Endpoint" }
+        "404": { $ref: "#/components/responses/Problem" }
+
+  /v1/endpoints/{id}/disable:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    post:
+      summary: Pause an endpoint
+      description: Queued deliveries wait until it is enabled again. New events are not queued for it.
+      responses:
+        "200": { $ref: "#/components/responses/Endpoint" }
+        "404": { $ref: "#/components/responses/Problem" }
+
+  /v1/endpoints/{id}/enable:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    post:
+      summary: Resume an endpoint
+      responses:
+        "200": { $ref: "#/components/responses/Endpoint" }
+        "404": { $ref: "#/components/responses/Problem" }
+
+  /v1/events:
+    post:
+      summary: Publish an event
+      description: |
+        A 202 means that the event is stored and will be delivered at least once.
+        Send an Idempotency-Key and retry freely when no response arrives.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          schema: { type: string, maxLength: 255 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [type, payload]
+              properties:
+                type: { type: string, maxLength: 100, pattern: '^[a-z0-9_]+(\.[a-z0-9_]+)*$', examples: [invoice.paid] }
+                payload: { description: Any JSON value except null. Delivered byte for byte. }
+      responses:
+        "202":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, deliveries, duplicate]
+                properties:
+                  id: { type: string, format: uuid }
+                  deliveries: { type: integer, description: Endpoints that will receive the event }
+                  duplicate: { type: boolean, description: The key matched an earlier identical event }
+        "409": { $ref: "#/components/responses/Problem" }
+        "413": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+
+  /v1/events/{id}:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    get:
+      summary: Get an event
+      responses:
+        "200":
+          description: The event
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, type, payload, created_at]
+                properties:
+                  id: { type: string, format: uuid }
+                  type: { type: string }
+                  payload: {}
+                  idempotency_key: { type: string }
+                  created_at: { type: string, format: date-time }
+        "404": { $ref: "#/components/responses/Problem" }
+
+  /v1/deliveries:
+    get:
+      summary: List deliveries, newest first
+      parameters:
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/DeliveryStatus" } }
+        - { name: event_id, in: query, schema: { type: string, format: uuid } }
+        - { name: endpoint_id, in: query, schema: { type: string, format: uuid } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+        - { name: cursor, in: query, description: next_cursor of the previous page, schema: { type: string } }
+      responses:
+        "200":
+          description: One page
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/Delivery" } }
+                  next_cursor: { type: string, description: Absent on the last page }
+        "422": { $ref: "#/components/responses/Problem" }
+
+  /v1/deliveries/{id}:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    get:
+      summary: Get a delivery with its attempts
+      responses:
+        "200":
+          description: The delivery
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Delivery"
+                  - type: object
+                    required: [history]
+                    properties:
+                      history:
+                        type: array
+                        items:
+                          type: object
+                          required: [number, duration_ms, at]
+                          properties:
+                            number: { type: integer, description: Restarts at 1 after a replay }
+                            status_code: { type: integer }
+                            error: { type: string }
+                            response_snippet: { type: string }
+                            duration_ms: { type: integer }
+                            at: { type: string, format: date-time }
+        "404": { $ref: "#/components/responses/Problem" }
+
+  /v1/deliveries/{id}/replay:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    post:
+      summary: Send a finished delivery again
+      responses:
+        "202": { description: Queued }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+
+components:
+  securitySchemes:
+    apiKey: { type: http, scheme: bearer }
+  parameters:
+    id: { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+  responses:
+    Endpoint:
+      description: The endpoint
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Endpoint" }
+    Problem:
+      description: An error
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+  schemas:
+    NewEndpoint:
+      type: object
+      additionalProperties: false
+      required: [url]
+      properties:
+        url: { type: string, format: uri, maxLength: 2048, description: Public https URL }
+        description: { type: string, maxLength: 200 }
+        event_types:
+          type: array
+          maxItems: 50
+          items: { type: string }
+          description: Empty means every type
+        rate_per_second: { type: integer, minimum: 1, maximum: 1000, default: 50 }
+    Endpoint:
+      type: object
+      required: [id, url, description, event_types, rate_per_second, status, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        url: { type: string, format: uri }
+        description: { type: string }
+        event_types: { type: array, items: { type: string } }
+        rate_per_second: { type: integer }
+        status: { type: string, enum: [active, disabled] }
+        created_at: { type: string, format: date-time }
+    DeliveryStatus:
+      type: string
+      enum: [pending, delivering, succeeded, dead]
+    Delivery:
+      type: object
+      required: [id, event_id, endpoint_id, event_type, status, attempts, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        event_id: { type: string, format: uuid }
+        endpoint_id: { type: string, format: uuid }
+        event_type: { type: string }
+        status: { $ref: "#/components/schemas/DeliveryStatus" }
+        attempts: { type: integer }
+        next_attempt_at: { type: string, format: date-time, description: Only while pending }
+        last_status_code: { type: integer }
+        last_error: { type: string }
+        created_at: { type: string, format: date-time }
+        completed_at: { type: string, format: date-time }
+    Problem:
+      type: object
+      required: [type, title, status]
+      properties:
+        type: { type: string }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        request_id: { type: string, format: uuid }
+        errors:
+          type: array
+          items:
+            type: object
+            required: [field, message]
+            properties:
+              field: { type: string }
+              message: { type: string }
