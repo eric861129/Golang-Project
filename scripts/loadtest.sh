@@ -23,6 +23,7 @@ scenario() {
   bin/hookdemo load "$@"
   printf 'claims without attempt %d\n```\n\n' $(($(deferred) - before))
 }
+scenario "Light load, one event at a time" -events 1000 -endpoints 1 -publishers 1
 scenario "Four healthy endpoints" -events 5000 -endpoints 4
 scenario "One healthy endpoint with a backlog" -events 10000 -endpoints 1
 scenario "Receiver fails 10% of the requests" -events 2000 -endpoints 4 -fail-rate 0.1
