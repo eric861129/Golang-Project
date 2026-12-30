@@ -22,9 +22,13 @@ const minAPIKeyLength = 16
 
 // Config holds all settings.
 type Config struct {
-	DatabaseURL   string
-	EncryptionKey []byte
-	APIKeys       []string
+	DatabaseURL string
+	// DatabaseMaxConns limits the connection pool. The driver's default is the
+	// number of CPUs, which is far too low here: workers wait for commits, not
+	// for the CPU, and PostgreSQL can flush concurrent commits together.
+	DatabaseMaxConns int
+	EncryptionKey    []byte
+	APIKeys          []string
 
 	HTTPAddr string // public API
 	OpsAddr  string // health, metrics and profiling; keep it private
@@ -43,8 +47,9 @@ type Config struct {
 // Default returns the settings used for everything that is not configured.
 func Default() Config {
 	return Config{
-		HTTPAddr: ":8080",
-		OpsAddr:  "127.0.0.1:9090",
+		DatabaseMaxConns: 24,
+		HTTPAddr:         ":8080",
+		OpsAddr:          "127.0.0.1:9090",
 		Dispatch: dispatch.Config{
 			Concurrency:         64,
 			EndpointConcurrency: 16,
@@ -69,6 +74,7 @@ func Load(getenv func(string) string) (Config, error) {
 	r := reader{getenv: getenv}
 
 	cfg.DatabaseURL = r.required("DATABASE_URL")
+	parse(&r, "DATABASE_MAX_CONNS", &cfg.DatabaseMaxConns, strconv.Atoi)
 	cfg.EncryptionKey = r.key("ENCRYPTION_KEY")
 	cfg.APIKeys = r.apiKeys("API_KEYS")
 	parse(&r, "HTTP_ADDR", &cfg.HTTPAddr, asString)
@@ -96,6 +102,9 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if cfg.Retry.MaxAttempts < 1 || cfg.Retry.BaseDelay <= 0 || cfg.Retry.MaxDelay < cfg.Retry.BaseDelay {
 		r.errs = append(r.errs, errors.New("retry settings need at least 1 attempt and 0 < base delay <= max delay"))
+	}
+	if cfg.DatabaseMaxConns < 2 || cfg.DatabaseMaxConns > 1000 {
+		r.errs = append(r.errs, errors.New("database max conns must be between 2 and 1000"))
 	}
 	if cfg.DeliveryTTL <= 0 {
 		r.errs = append(r.errs, errors.New("delivery TTL must be positive"))
