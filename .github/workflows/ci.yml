@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "LICENSE"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s --health-timeout 2s --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.x"
+      - name: Modules are tidy
+        run: go mod tidy -diff
+      - name: Lint
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
+        with:
+          version: v2.16.0
+      - name: Test with the race detector and a real PostgreSQL
+        env:
+          HOOKRELAY_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+        run: go test -race -shuffle=on -count=1 ./...
+      - name: Known vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+      - name: Load test, with and without a failing receiver, then a graceful stop
+        shell: bash # enables pipefail
+        env:
+          HOOKRELAY_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+          HOOKRELAY_API_KEYS: only-used-inside-this-job
+          HOOKRELAY_ALLOW_INSECURE_TARGETS: "true" # the receiver runs on localhost
+          HOOKRELAY_RETRY_BASE_DELAY: 200ms
+          HOOKRELAY_BREAKER_COOLDOWN: 1s
+          HOOKRELAY_LOG_LEVEL: error
+          HOOKDEMO_API_KEY: only-used-inside-this-job
+        run: |
+          export HOOKRELAY_ENCRYPTION_KEY="$(openssl rand -base64 32)"
+          go build -o bin/ ./cmd/...
+          bin/hookrelay & relay=$!
+          timeout 20 sh -c 'until bin/hookrelay healthcheck 2>/dev/null; do sleep 0.2; done'
+          report() { echo "### $1"; echo '```'; cat; echo '```'; }
+          bin/hookdemo load | tee >(report "Healthy receiver" >> "$GITHUB_STEP_SUMMARY")
+          bin/hookdemo load -events 2000 -fail-rate 0.1 | tee >(report "Receiver fails 10% of requests" >> "$GITHUB_STEP_SUMMARY")
+          kill -TERM "$relay"
+          wait "$relay" # fails the step unless the relay exits cleanly
+      - name: Container starts and becomes healthy
+        run: |
+          docker compose up --build --wait --wait-timeout 90
+          docker compose down --volumes

@@ -1,0 +1,51 @@
+version: "2"
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - depguard
+    - errorlint
+    - gocritic
+    - gosec
+    - misspell
+    - nilerr
+    - noctx
+    - nolintlint
+    - revive
+    - rowserrcheck
+    - unconvert
+    - unparam
+    - usestdlibvars
+    - wastedassign
+  settings:
+    # The dependency rule of the architecture, checked on every push.
+    depguard:
+      rules:
+        domain-is-pure:
+          files: ["**/internal/domain/*.go"]
+          deny:
+            - pkg: github.com/eric861129/Golang-Project/internal
+              desc: the domain must not depend on other layers
+            - pkg: github.com/jackc/pgx
+              desc: the domain does no I/O
+            - pkg: net/http
+              desc: the domain does no I/O
+        use-cases-do-not-know-adapters:
+          files: ["**/internal/relay/*.go", "**/internal/dispatch/*.go", "!$test"]
+          deny:
+            - pkg: github.com/eric861129/Golang-Project/internal/postgres
+              desc: depend on the Store interface instead
+            - pkg: github.com/eric861129/Golang-Project/internal/httpapi
+              desc: use cases must not know how they are called
+            - pkg: github.com/jackc/pgx
+              desc: depend on the Store interface instead
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+  exclusions:
+    presets: [std-error-handling]
+    rules:
+      - path: _test\.go
+        linters: [gosec]
+formatters:
+  enable: [gofmt]

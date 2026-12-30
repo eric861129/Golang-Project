@@ -1,0 +1,37 @@
+# Local playground. The credentials below are examples, and the SSRF
+# protection is off so that the relay can reach the receiver container.
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: hookrelay
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d hookrelay"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  hookrelay:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      HOOKRELAY_DATABASE_URL: postgres://postgres:postgres@postgres:5432/hookrelay
+      HOOKRELAY_ENCRYPTION_KEY: ZXhhbXBsZS1rZXktb25seS1mb3ItbG9jYWwtdXNlISE=
+      HOOKRELAY_API_KEYS: local-development-key
+      HOOKRELAY_OPS_ADDR: :9090
+      HOOKRELAY_ALLOW_INSECURE_TARGETS: "true"
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:9090:9090"
+    healthcheck:
+      test: ["CMD", "/hookrelay", "healthcheck"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  receiver:
+    build: .
+    entrypoint: ["/hookdemo", "receive"]
