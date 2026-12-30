@@ -38,9 +38,9 @@ CREATE TABLE deliveries (
     UNIQUE (event_id, endpoint_id)
 );
 
--- Finished deliveries leave this index, so the queue stays fast no matter
--- how much history the table holds.
-CREATE INDEX deliveries_due ON deliveries (next_attempt_at)
+-- One sorted queue per endpoint. Finished deliveries leave the index, so the
+-- queue stays fast no matter how much history the table holds.
+CREATE INDEX deliveries_due ON deliveries (endpoint_id, next_attempt_at)
     WHERE status IN ('pending', 'delivering');
 CREATE INDEX deliveries_newest ON deliveries (created_at DESC, id DESC);
 CREATE INDEX deliveries_by_endpoint ON deliveries (endpoint_id, created_at DESC, id DESC);

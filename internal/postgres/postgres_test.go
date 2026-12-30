@@ -73,7 +73,7 @@ func mustPublish(t *testing.T, s *postgres.Store, eventType string) domain.Publi
 
 func claim(t *testing.T, s *postgres.Store, limit int, lease time.Duration) []domain.Claim {
 	t.Helper()
-	claims, err := s.Claim(t.Context(), limit, lease)
+	claims, err := s.Claim(t.Context(), domain.ClaimRequest{Limit: limit, PerEndpoint: limit, Lease: lease})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +182,7 @@ func TestConcurrentClaimsNeverOverlap(t *testing.T) {
 	for range 8 {
 		wg.Go(func() {
 			for {
-				claims, err := s.Claim(t.Context(), 7, time.Minute)
+				claims, err := s.Claim(t.Context(), domain.ClaimRequest{Limit: 7, PerEndpoint: 7, Lease: time.Minute})
 				if err != nil {
 					t.Errorf("claim: %v", err)
 					return
@@ -207,6 +207,32 @@ func TestConcurrentClaimsNeverOverlap(t *testing.T) {
 		if times != 1 {
 			t.Errorf("delivery %s was claimed %d times", id, times)
 		}
+	}
+}
+
+func TestBacklogOfOneEndpointDoesNotHideOthers(t *testing.T) {
+	t.Parallel()
+	s, _ := newStore(t)
+	busy, full, idle := addEndpoint(t, s, "busy"), addEndpoint(t, s, "full"), addEndpoint(t, s, "idle")
+	for range 20 {
+		mustPublish(t, s, "busy")
+		mustPublish(t, s, "full")
+	}
+	mustPublish(t, s, "idle") // the newest, behind both backlogs
+
+	claims, err := s.Claim(t.Context(), domain.ClaimRequest{
+		Limit: 10, PerEndpoint: 5, Lease: time.Minute,
+		Capacity: map[uuid.UUID]int{busy.ID: 2, full.ID: 0},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[uuid.UUID]int{}
+	for _, c := range claims {
+		got[c.EndpointID]++
+	}
+	if got[busy.ID] != 2 || got[full.ID] != 0 || got[idle.ID] != 1 {
+		t.Errorf("claimed %d busy, %d full, %d idle; want 2, 0, 1", got[busy.ID], got[full.ID], got[idle.ID])
 	}
 }
 

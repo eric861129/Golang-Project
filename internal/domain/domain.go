@@ -115,6 +115,17 @@ type Attempt struct {
 	At              time.Time
 }
 
+// ClaimRequest asks for due deliveries that can be attempted right away.
+type ClaimRequest struct {
+	Limit int // in total
+	// PerEndpoint limits the claims for one endpoint. Capacity overrides it for
+	// endpoints that can take fewer. Without these limits, the backlog of one
+	// endpoint would fill every claim and hide the work of all others.
+	PerEndpoint int
+	Capacity    map[uuid.UUID]int
+	Lease       time.Duration
+}
+
 // Claim is a worker's temporary, exclusive right to attempt a delivery.
 type Claim struct {
 	DeliveryID uuid.UUID

@@ -5,29 +5,46 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/eric861129/Golang-Project/internal/domain"
 )
 
-// Claim leases up to limit due deliveries of active endpoints.
+// Claim leases due deliveries of active endpoints, oldest first.
+//
+// The subquery runs once per endpoint and reads at most as many rows as that
+// endpoint can take. The cost depends on the number of endpoints and not on
+// the size of the backlog, and a long backlog cannot starve other endpoints.
 //
 // SKIP LOCKED lets any number of workers call this at once: each one steps
 // over rows that another worker is claiming instead of waiting for them.
 // Moving next_attempt_at to the end of the lease hides the rows from others
 // and also brings them back if this process dies, without a cleanup job.
-func (s *Store) Claim(ctx context.Context, limit int, lease time.Duration) ([]domain.Claim, error) {
+func (s *Store) Claim(ctx context.Context, r domain.ClaimRequest) ([]domain.Claim, error) {
+	endpoints, capacities := make([]uuid.UUID, 0, len(r.Capacity)), make([]int, 0, len(r.Capacity))
+	for endpoint, n := range r.Capacity {
+		endpoints, capacities = append(endpoints, endpoint), append(capacities, n)
+	}
 	rows, _ := s.pool.Query(ctx, `
 		WITH due AS (
-			SELECT d.id
-			FROM deliveries d JOIN endpoints e ON e.id = d.endpoint_id
-			WHERE d.status IN ('pending', 'delivering')
-			  AND d.next_attempt_at <= now()
-			  AND e.status = 'active'
-			ORDER BY d.next_attempt_at
+			SELECT q.id
+			FROM endpoints e
+			LEFT JOIN unnest($3::uuid[], $4::int[]) AS c (endpoint_id, capacity) ON c.endpoint_id = e.id
+			CROSS JOIN LATERAL (
+				SELECT d.id, d.next_attempt_at
+				FROM deliveries d
+				WHERE d.endpoint_id = e.id
+				  AND d.status IN ('pending', 'delivering')
+				  AND d.next_attempt_at <= now()
+				ORDER BY d.next_attempt_at
+				LIMIT coalesce(c.capacity, $5)
+				FOR UPDATE SKIP LOCKED
+			) q
+			WHERE e.status = 'active'
+			ORDER BY q.next_attempt_at
 			LIMIT $1
-			FOR UPDATE OF d SKIP LOCKED
 		), claimed AS (
 			UPDATE deliveries d
 			SET status = 'delivering',
@@ -43,7 +60,7 @@ func (s *Store) Claim(ctx context.Context, limit int, lease time.Duration) ([]do
 		FROM claimed c
 		JOIN events ev ON ev.id = c.event_id
 		JOIN endpoints e ON e.id = c.endpoint_id`,
-		limit, lease.Seconds())
+		r.Limit, r.Lease.Seconds(), endpoints, capacities, r.PerEndpoint)
 
 	claims, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (domain.Claim, error) {
 		var c domain.Claim

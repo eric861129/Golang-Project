@@ -32,8 +32,9 @@ var (
 
 // memoryStore is a queue with the same lease and fencing rules as PostgreSQL.
 type memoryStore struct {
-	mu    sync.Mutex
-	items []*item
+	mu       sync.Mutex
+	items    []*item
+	deferred int
 }
 
 type item struct {
@@ -57,18 +58,24 @@ func (s *memoryStore) add(endpoint uuid.UUID, n int) []*item {
 	return added
 }
 
-func (s *memoryStore) Claim(_ context.Context, limit int, lease time.Duration) ([]domain.Claim, error) {
+func (s *memoryStore) Claim(_ context.Context, r domain.ClaimRequest) ([]domain.Claim, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	slices.SortStableFunc(s.items, func(a, b *item) int { return cmp.Compare(a.due.UnixNano(), b.due.UnixNano()) })
 	var claims []domain.Claim
+	taken := map[uuid.UUID]int{}
 	for _, it := range s.items {
+		room, limited := r.Capacity[it.claim.EndpointID]
+		if !limited {
+			room = r.PerEndpoint
+		}
 		unfinished := it.status == domain.StatusPending || it.status == domain.StatusDelivering
-		if len(claims) == limit || !unfinished || it.due.After(time.Now()) {
+		if len(claims) == r.Limit || taken[it.claim.EndpointID] >= room || !unfinished || it.due.After(time.Now()) {
 			continue
 		}
-		it.status, it.due = domain.StatusDelivering, time.Now().Add(lease)
+		it.status, it.due = domain.StatusDelivering, time.Now().Add(r.Lease)
 		it.claim.Seq++
+		taken[it.claim.EndpointID]++
 		claims = append(claims, it.claim)
 	}
 	return claims, nil
@@ -100,7 +107,10 @@ func (s *memoryStore) Defer(ctx context.Context, c domain.Claim, wait time.Durat
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	return s.update(c, func(it *item) { it.status, it.due = domain.StatusPending, time.Now().Add(wait) })
+	return s.update(c, func(it *item) {
+		it.status, it.due = domain.StatusPending, time.Now().Add(wait)
+		s.deferred++
+	})
 }
 
 func (s *memoryStore) Expire(_ context.Context, c domain.Claim) error {
@@ -238,6 +248,30 @@ func TestSlowEndpointDoesNotBlockOthers(t *testing.T) {
 			t.Errorf("%d requests ran at once against one endpoint, want %d", peak, testConfig.EndpointConcurrency)
 		}
 		stop()
+	})
+}
+
+// A backlog must flow at full speed without being claimed and put back over
+// and over, because each round trip costs two writes.
+func TestBacklogOfOneEndpointFlowsWithoutChurn(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		store := &memoryStore{}
+		items := store.add(uuid.New(), 100)
+		stop := start(t, testConfig, store, func(context.Context, domain.Claim) domain.Outcome {
+			time.Sleep(10 * time.Millisecond)
+			return success
+		})
+		time.Sleep(550 * time.Millisecond) // 100 requests of 10ms, 2 at a time, take 500ms
+		stop()
+		for _, it := range items {
+			if it.status != domain.StatusSucceeded {
+				t.Fatalf("a delivery is still %s, the endpoint was not kept busy", it.status)
+			}
+		}
+		if store.deferred != 0 {
+			t.Errorf("%d claims were put back without an attempt", store.deferred)
+		}
 	})
 }
 

@@ -18,9 +18,9 @@ import (
 
 // Store is the queue as the dispatcher needs it.
 type Store interface {
-	// Claim leases up to limit due deliveries. A delivery whose lease runs
-	// out becomes due again, which is how work of a crashed process returns.
-	Claim(ctx context.Context, limit int, lease time.Duration) ([]domain.Claim, error)
+	// Claim leases due deliveries. A delivery whose lease runs out becomes due
+	// again, which is how work of a crashed process returns.
+	Claim(ctx context.Context, r domain.ClaimRequest) ([]domain.Claim, error)
 	// Complete records an attempt and the state that follows from it.
 	Complete(ctx context.Context, c domain.Claim, o domain.Outcome, next domain.Transition) error
 	// Defer returns a delivery to the queue without counting an attempt.
@@ -97,16 +97,17 @@ func New(cfg Config, retry domain.RetryPolicy, store Store, sender Sender, obs O
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("dispatch config: %w", err)
 	}
-	return &Dispatcher{
+	d := &Dispatcher{
 		cfg:    cfg,
 		retry:  retry,
 		store:  store,
 		sender: sender,
-		gate:   newGate(cfg.EndpointConcurrency, cfg.BreakerThreshold, cfg.BreakerCooldown),
 		obs:    obs,
 		log:    log,
 		wake:   make(chan struct{}, 1),
-	}, nil
+	}
+	d.gate = newGate(cfg.EndpointConcurrency, cfg.BreakerThreshold, cfg.BreakerCooldown, d.Wake)
+	return d, nil
 }
 
 // Wake makes the dispatcher look at the queue now instead of at the next
@@ -119,7 +120,7 @@ func (d *Dispatcher) Wake() {
 }
 
 // OpenCircuits returns how many endpoints are currently cut off.
-func (d *Dispatcher) OpenCircuits() int { return d.gate.breaker.Open() }
+func (d *Dispatcher) OpenCircuits() int { return len(d.gate.breaker.Open()) }
 
 // errDrainTimeout cancels requests still running when the drain time is up.
 var errDrainTimeout = errors.New("shutdown drain timeout")
@@ -152,13 +153,19 @@ func (d *Dispatcher) Run(ctx context.Context) error {
 			<-slots
 		}
 		for _, c := range claims {
+			// Admission happens here and not in the worker, so that the next
+			// claim already knows how much room the endpoint has left.
+			var pass admission
+			if !c.Expired {
+				pass.leave, pass.refused = d.gate.enter(c)
+			}
 			workers.Go(func() {
 				defer func() { <-slots }()
-				d.process(workCtx, c)
+				d.process(workCtx, c, pass)
 			})
 		}
 		if len(claims) < free {
-			d.idle(ctx) // the queue is empty or unavailable
+			d.idle(ctx) // nothing is due, or no endpoint has room
 		}
 	}
 
@@ -190,7 +197,12 @@ func tryAcquire(slots chan<- struct{}) bool {
 func (d *Dispatcher) claim(ctx context.Context, limit int) ([]domain.Claim, error) {
 	ctx, cancel := context.WithTimeout(ctx, storeTimeout)
 	defer cancel()
-	return d.store.Claim(ctx, limit, d.cfg.Lease)
+	return d.store.Claim(ctx, domain.ClaimRequest{
+		Limit:       limit,
+		PerEndpoint: d.cfg.EndpointConcurrency,
+		Capacity:    d.gate.capacity(),
+		Lease:       d.cfg.Lease,
+	})
 }
 
 func (d *Dispatcher) idle(ctx context.Context) {
@@ -223,7 +235,14 @@ func (d *Dispatcher) drain(workers *sync.WaitGroup, abort context.CancelCauseFun
 	return nil
 }
 
-func (d *Dispatcher) process(ctx context.Context, c domain.Claim) {
+// admission is the answer of the gate: either leave or refused is set. For an
+// expired delivery the gate is not asked and both are nil.
+type admission struct {
+	leave   func()
+	refused *refusal
+}
+
+func (d *Dispatcher) process(ctx context.Context, c domain.Claim, pass admission) {
 	log := d.log.With("delivery_id", c.DeliveryID, "event_id", c.EventID, "endpoint_id", c.EndpointID)
 	defer func() {
 		// One broken delivery must not take the process down. Its lease runs
@@ -240,14 +259,13 @@ func (d *Dispatcher) process(ctx context.Context, c domain.Claim) {
 		return
 	}
 
-	leave, refused := d.gate.enter(c)
-	if refused != nil {
+	if pass.refused != nil {
 		// Spread the returns, or everything refused together comes back together.
-		wait := refused.wait + rand.N(busyWait) //nolint:gosec // jitter needs no cryptographic randomness
-		d.deferDelivery(ctx, log, c, refused.reason, wait)
+		wait := pass.refused.wait + rand.N(busyWait) //nolint:gosec // jitter needs no cryptographic randomness
+		d.deferDelivery(ctx, log, c, pass.refused.reason, wait)
 		return
 	}
-	defer leave()
+	defer pass.leave()
 
 	sendCtx, cancel := context.WithTimeout(ctx, d.cfg.SendTimeout)
 	outcome := d.sender.Send(sendCtx, c)

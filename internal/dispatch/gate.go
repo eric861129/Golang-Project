@@ -31,16 +31,18 @@ const busyWait = 200 * time.Millisecond
 type gate struct {
 	breaker     *breaker.Breaker[uuid.UUID]
 	maxInFlight int
+	onLeave     func() // called whenever a request has ended
 
 	mu       sync.Mutex
 	inFlight map[uuid.UUID]int
 	limiters map[uuid.UUID]*rate.Limiter
 }
 
-func newGate(maxInFlight, breakerThreshold int, breakerCooldown time.Duration) *gate {
+func newGate(maxInFlight, breakerThreshold int, breakerCooldown time.Duration, onLeave func()) *gate {
 	return &gate{
 		breaker:     breaker.New[uuid.UUID](breakerThreshold, breakerCooldown),
 		maxInFlight: maxInFlight,
+		onLeave:     onLeave,
 		inFlight:    make(map[uuid.UUID]int),
 		limiters:    make(map[uuid.UUID]*rate.Limiter),
 	}
@@ -69,13 +71,47 @@ func (g *gate) enter(c domain.Claim) (leave func(), refused *refusal) {
 	}
 
 	g.inFlight[c.EndpointID]++
-	return func() {
-		g.mu.Lock()
-		defer g.mu.Unlock()
-		if g.inFlight[c.EndpointID]--; g.inFlight[c.EndpointID] == 0 {
-			delete(g.inFlight, c.EndpointID)
+	return func() { g.leave(c.EndpointID) }, nil
+}
+
+func (g *gate) leave(endpoint uuid.UUID) {
+	g.mu.Lock()
+	if g.inFlight[endpoint]--; g.inFlight[endpoint] == 0 {
+		delete(g.inFlight, endpoint)
+	}
+	g.mu.Unlock()
+	// Not only when the endpoint was full: the dispatcher may be claiming at
+	// this moment with a capacity that it read before this request ended.
+	g.onLeave()
+}
+
+// capacity returns how many requests the endpoints can take right now.
+// Endpoints without an entry can take maxInFlight.
+func (g *gate) capacity() map[uuid.UUID]int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	room := make(map[uuid.UUID]int)
+	limit := func(endpoint uuid.UUID, n int) {
+		if current, ok := room[endpoint]; !ok || n < current {
+			room[endpoint] = max(n, 0)
 		}
-	}, nil
+	}
+	for endpoint, n := range g.inFlight {
+		limit(endpoint, g.maxInFlight-n)
+	}
+	for endpoint, limiter := range g.limiters {
+		if tokens := int(limiter.Tokens()); tokens < g.maxInFlight {
+			limit(endpoint, tokens)
+		}
+	}
+	for endpoint, probeDue := range g.breaker.Open() {
+		if probeDue {
+			limit(endpoint, 1)
+		} else {
+			limit(endpoint, 0)
+		}
+	}
+	return room
 }
 
 // reserveRate takes a token and returns 0, or returns how long to wait.

@@ -51,8 +51,8 @@ stateDiagram-v2
 ```
 
 1. **Publish.** One transaction stores the event and a delivery per subscriber. The API answers `202` after the commit.
-2. **Claim.** The dispatcher claims as many due deliveries as it has free workers, never more.
-3. **Admit.** Each endpoint has a concurrency limit, a rate limit and a circuit breaker. A delivery that is not admitted returns to the queue without losing an attempt, and its worker moves on. That is how a slow endpoint is kept from blocking the others.
+2. **Claim.** The dispatcher claims as many due deliveries as it has free workers, never more, and per endpoint only as many as that endpoint can take right now. The backlog of one endpoint therefore cannot fill a claim and hide the others.
+3. **Admit.** Each endpoint has a concurrency limit, a rate limit and a circuit breaker. They determine the capacity used in step 2. A delivery that is refused anyway, for example the first ones for an endpoint with a very low rate limit, returns to the queue without losing an attempt.
 4. **Send.** The payload is signed and sent byte for byte as it was received.
 5. **Record.** One statement stores the attempt and the next state, guarded by the fencing token.
 
@@ -71,6 +71,7 @@ stateDiagram-v2
 
 ## Known limits
 
+- A claim looks at every active endpoint once. That takes about 1 ms for 1,000 endpoints, independent of the backlog, but it grows with the number of endpoints.
 - No ordering guarantee, by design ([ADR 2](adr/0002-leases-and-fencing-tokens.md)).
 - Limits and breakers are per instance ([ADR 4](adr/0004-limits-are-per-instance.md)).
 - One set of API keys, no tenants.

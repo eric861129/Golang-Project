@@ -37,8 +37,8 @@ func TestOpensAtThresholdAndOnlyForThatKey(t *testing.T) {
 	if _, ok := b.Allow("b"); !ok {
 		t.Error("a failing key blocked another key")
 	}
-	if got := b.Open(); got != 1 {
-		t.Errorf("Open = %d, want 1", got)
+	if probeDue, open := b.Open()["a"]; len(b.Open()) != 1 || !open || probeDue {
+		t.Errorf("Open = %v, want only a, without a probe due", b.Open())
 	}
 }
 
@@ -59,6 +59,9 @@ func TestLetsOneProbeThroughPerCooldown(t *testing.T) {
 		b := breaker.New[string](threshold, cooldown)
 		fail(b, threshold)
 		time.Sleep(cooldown)
+		if !b.Open()["a"] {
+			t.Error("Open does not report the probe that is due")
+		}
 
 		var allowed atomic.Int32
 		var wg sync.WaitGroup
@@ -80,7 +83,7 @@ func TestLetsOneProbeThroughPerCooldown(t *testing.T) {
 			t.Fatal("a lost probe left the circuit stuck")
 		}
 		b.Success("a")
-		if _, ok := b.Allow("a"); !ok || b.Open() != 0 {
+		if _, ok := b.Allow("a"); !ok || len(b.Open()) != 0 {
 			t.Error("a successful probe did not close the circuit")
 		}
 	})

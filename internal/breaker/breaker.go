@@ -71,15 +71,16 @@ func (b *Breaker[K]) Failure(key K) {
 	}
 }
 
-// Open returns how many circuits are open.
-func (b *Breaker[K]) Open() int {
+// Open returns the open circuits. The value tells whether a probe is due.
+func (b *Breaker[K]) Open() map[K]bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	n := 0
-	for _, c := range b.circuits {
+	now := time.Now()
+	open := make(map[K]bool)
+	for key, c := range b.circuits {
 		if c.failures >= b.threshold {
-			n++
+			open[key] = !c.nextProbe.After(now)
 		}
 	}
-	return n
+	return open
 }
